@@ -7,37 +7,17 @@ on:
     paths:
       - '.github/workflows/build-openwrt.yml'
   workflow_dispatch:
-    inputs:
-      openwrt_version:
-        description: 'OpenWrt release version'
-        required: false
-        default: '25.12.7'
-        type: string
-      vantage_version:
-        description: 'Vantage release version (without leading v)'
-        required: false
-        default: '1.5.2'
-        type: string
-      wifi_package:
-        description: 'Wi-Fi hostapd package'
-        required: false
-        default: 'hostapd-basic-mbedtls'
-        type: choice
-        options:
-          - hostapd-basic-mbedtls
-          - hostapd-mini
-
-env:
-  OPENWRT_VERSION: ${{ github.event.inputs.openwrt_version || '25.12.7' }}
-  VANTAGE_VERSION: ${{ github.event.inputs.vantage_version || '1.5.2' }}
-  WIFI_PACKAGE: ${{ github.event.inputs.wifi_package || 'hostapd-basic-mbedtls' }}
-  PROFILE: tplink_tl-wr941hp-v1
-  IMAGE_LIMIT_BYTES: 7536640
-  VANTAGE_KEY_SHA256: c8a6c83eeb49ca2407932fb5e95785776128cef87db75ebaea0fe4171eee2157
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      OPENWRT_VERSION: '25.12.7'
+      VANTAGE_VERSION: '1.5.2'
+      WIFI_PACKAGE: 'hostapd-basic-mbedtls'
+      PROFILE: tplink_tl-wr941hp-v1
+      IMAGE_LIMIT_BYTES: 7536640
+      VANTAGE_KEY_SHA256: c8a6c83eeb49ca2407932fb5e95785776128cef87db75ebaea0fe4171eee2157
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -135,8 +115,8 @@ jobs:
 
           - **Wi-Fi package:** \`${WIFI_PACKAGE}\`
           - **Image limit:** ${LIMIT} bytes ($((LIMIT / 1024)) KiB)
-          - **Factory image:** \`$(basename "${FACTORY}")\` — ${FACTORY_BYTES} bytes ($((FACTORY_BYTES / 1024)) KiB), remaining: ${FACTORY_REM} bytes ($((FACTORY_REM / 1024)) KiB)
-          - **Sysupgrade image:** \`$(basename "${SYSUPGRADE}")\` — ${SYSUPGRADE_BYTES} bytes ($((SYSUPGRADE_BYTES / 1024)) KiB), remaining: ${SYSUPGRADE_REM} bytes ($((SYSUPGRADE_REM / 1024)) KiB)
+          - **Factory image:** \`$(basename "${FACTORY}")\` - ${FACTORY_BYTES} bytes ($((FACTORY_BYTES / 1024)) KiB), remaining: ${FACTORY_REM} bytes ($((FACTORY_REM / 1024)) KiB)
+          - **Sysupgrade image:** \`$(basename "${SYSUPGRADE}")\` - ${SYSUPGRADE_BYTES} bytes ($((SYSUPGRADE_BYTES / 1024)) KiB), remaining: ${SYSUPGRADE_REM} bytes ($((SYSUPGRADE_REM / 1024)) KiB)
           - **Manifest checks:** passed
           EOF
           )"
@@ -146,7 +126,7 @@ jobs:
       - name: Upload firmware artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: openwrt-${{ env.OPENWRT_VERSION }}-tl-wr941hp-v1-vantage-${{ env.VANTAGE_VERSION }}
+          name: openwrt-25.12.7-tl-wr941hp-v1-vantage-1.5.2
           path: |
             openwrt-imagebuilder-*/bin/targets/ath79/generic/*tplink_tl-wr941hp-v1*
             openwrt-imagebuilder-*/bin/targets/ath79/generic/sha256sums
