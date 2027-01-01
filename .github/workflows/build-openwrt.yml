@@ -1,0 +1,154 @@
+name: Build OpenWrt Image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-openwrt.yml'
+  workflow_dispatch:
+    inputs:
+      openwrt_version:
+        description: 'OpenWrt release version'
+        required: false
+        default: '25.12.7'
+        type: string
+      vantage_version:
+        description: 'Vantage release version (without leading v)'
+        required: false
+        default: '1.5.2'
+        type: string
+      wifi_package:
+        description: 'Wi-Fi hostapd package'
+        required: false
+        default: 'hostapd-basic-mbedtls'
+        type: choice
+        options:
+          - hostapd-basic-mbedtls
+          - hostapd-mini
+
+env:
+  OPENWRT_VERSION: ${{ inputs.openwrt_version || '25.12.7' }}
+  VANTAGE_VERSION: ${{ inputs.vantage_version || '1.5.2' }}
+  WIFI_PACKAGE: ${{ inputs.wifi_package || 'hostapd-basic-mbedtls' }}
+  PROFILE: tplink_tl-wr941hp-v1
+  IMAGE_LIMIT_BYTES: 7536640
+  VANTAGE_KEY_SHA256: c8a6c83eeb49ca2407932fb5e95785776128cef87db75ebaea0fe4171eee2157
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ImageBuilder dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential file git gawk gettext libncurses-dev \
+            libssl-dev python3-setuptools unzip wget zlib1g-dev zstd
+
+      - name: Download and verify OpenWrt ImageBuilder
+        run: |
+          set -euo pipefail
+          IB_BASE="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/ath79/generic"
+          IB_TAR="openwrt-imagebuilder-${OPENWRT_VERSION}-ath79-generic.Linux-x86_64.tar.zst"
+          wget -q "${IB_BASE}/sha256sums"
+          wget -q "${IB_BASE}/${IB_TAR}"
+          grep "${IB_TAR}" sha256sums | sha256sum -c -
+          tar --zstd -xf "${IB_TAR}"
+          rm -f "${IB_TAR}" sha256sums
+
+      - name: Download and verify Vantage packages and signing key
+        run: |
+          set -euo pipefail
+          IB_DIR="openwrt-imagebuilder-${OPENWRT_VERSION}-ath79-generic.Linux-x86_64"
+          VANTAGE_BASE="https://github.com/anothaDev/luci-theme-vantage/releases/download/v${VANTAGE_VERSION}"
+          wget -q -O "${IB_DIR}/SHA256SUMS" "${VANTAGE_BASE}/SHA256SUMS"
+
+          FILES="$(awk '/ luci-(theme|app)-vantage-(traffic-)?[0-9].*\.apk$/ {print $2}' "${IB_DIR}/SHA256SUMS")"
+          FILE_COUNT="$(printf '%s\n' "${FILES}" | grep -c .)"
+          if [ "${FILE_COUNT}" -ne 3 ]; then
+            echo "Expected 3 Vantage APK files, found ${FILE_COUNT}:" >&2
+            printf '%s\n' "${FILES}" >&2
+            exit 1
+          fi
+
+          mkdir -p "${IB_DIR}/packages" "${IB_DIR}/keys"
+          for f in ${FILES}; do
+            wget -q -O "${IB_DIR}/packages/${f}" "${VANTAGE_BASE}/${f}"
+          done
+
+          (
+            cd "${IB_DIR}/packages"
+            grep -E ' luci-(theme|app)-vantage-(traffic-)?[0-9].*\.apk$' ../SHA256SUMS | sha256sum -c -
+          )
+
+          wget -q -O "${IB_DIR}/keys/vantage-signing.pem" "https://anothadev.github.io/luci-theme-vantage/vantage-signing.pem"
+          echo "${VANTAGE_KEY_SHA256}  ${IB_DIR}/keys/vantage-signing.pem" | sha256sum -c -
+
+          rm -f "${IB_DIR}/packages/packages.adb"
+
+      - name: Build OpenWrt image
+        run: |
+          set -euo pipefail
+          IB_DIR="openwrt-imagebuilder-${OPENWRT_VERSION}-ath79-generic.Linux-x86_64"
+          cd "${IB_DIR}"
+          make image \
+            PROFILE="${PROFILE}" \
+            PACKAGES="-ppp -ppp-mod-pppoe -odhcp6c -odhcpd-ipv6only -wpad-basic-mbedtls ${WIFI_PACKAGE} luci-mod-admin-full luci-app-firewall rpcd-mod-rrdns uhttpd uhttpd-mod-ubus px5g-mbedtls luci-theme-vantage luci-app-vantage luci-app-vantage-traffic"
+
+      - name: Verify output images and manifest
+        run: |
+          set -euo pipefail
+          OUT_DIR="openwrt-imagebuilder-${OPENWRT_VERSION}-ath79-generic.Linux-x86_64/bin/targets/ath79/generic"
+          FACTORY="$(ls -1 "${OUT_DIR}"/*"${PROFILE}"-squashfs-factory.bin)"
+          SYSUPGRADE="$(ls -1 "${OUT_DIR}"/*"${PROFILE}"-squashfs-sysupgrade.bin)"
+          MANIFEST="$(ls -1 "${OUT_DIR}"/*.manifest | head -n 1)"
+
+          echo "Using manifest: ${MANIFEST}"
+
+          for pkg in luci-theme-vantage luci-app-vantage luci-app-vantage-traffic "${WIFI_PACKAGE}"; do
+            if ! grep -q "^${pkg} - " "${MANIFEST}"; then
+              echo "MISSING expected package in manifest: ${pkg}" >&2
+              exit 1
+            fi
+          done
+
+          for pkg in ppp ppp-mod-pppoe odhcp6c odhcpd-ipv6only wpad-basic-mbedtls; do
+            if grep -q "^${pkg} - " "${MANIFEST}"; then
+              echo "UNEXPECTED excluded package found in manifest: ${pkg}" >&2
+              exit 1
+            fi
+          done
+
+          FACTORY_BYTES="$(stat -c%s "${FACTORY}")"
+          SYSUPGRADE_BYTES="$(stat -c%s "${SYSUPGRADE}")"
+          LIMIT="${IMAGE_LIMIT_BYTES}"
+
+          FACTORY_REM=$((LIMIT - FACTORY_BYTES))
+          SYSUPGRADE_REM=$((LIMIT - SYSUPGRADE_BYTES))
+
+          REPORT="$(cat <<EOF
+          ### OpenWrt ${OPENWRT_VERSION} + Vantage ${VANTAGE_VERSION} (${PROFILE})
+
+          - **Wi-Fi package:** \`${WIFI_PACKAGE}\`
+          - **Image limit:** ${LIMIT} bytes ($((LIMIT / 1024)) KiB)
+          - **Factory image:** \`$(basename "${FACTORY}")\` — ${FACTORY_BYTES} bytes ($((FACTORY_BYTES / 1024)) KiB), remaining: ${FACTORY_REM} bytes ($((FACTORY_REM / 1024)) KiB)
+          - **Sysupgrade image:** \`$(basename "${SYSUPGRADE}")\` — ${SYSUPGRADE_BYTES} bytes ($((SYSUPGRADE_BYTES / 1024)) KiB), remaining: ${SYSUPGRADE_REM} bytes ($((SYSUPGRADE_REM / 1024)) KiB)
+          - **Manifest checks:** passed
+          EOF
+          )"
+          printf '%s\n' "${REPORT}"
+          printf '%s\n' "${REPORT}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-${{ env.OPENWRT_VERSION }}-tl-wr941hp-v1-vantage-${{ env.VANTAGE_VERSION }}
+          path: |
+            openwrt-imagebuilder-*/bin/targets/ath79/generic/*tplink_tl-wr941hp-v1*
+            openwrt-imagebuilder-*/bin/targets/ath79/generic/sha256sums
+            openwrt-imagebuilder-*/bin/targets/ath79/generic/*.manifest
+          if-no-files-found: error
